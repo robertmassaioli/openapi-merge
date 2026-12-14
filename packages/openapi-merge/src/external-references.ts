@@ -21,8 +21,7 @@ import { Components, DEDUPLICATED_COMPONENT_TYPES, processComponents } from './p
  * What differs is what "resolving" means once the identity is known:
  * - **A declared input**: the component is already being merged in as part
  *   of that whole input. Resolving means looking up what it was renamed to
- *   (if anything) in that input's own `referenceModification` map -- the
- *   exact map its own bare in-document refs are rewritten with.
+ *   (if anything) in that input's raw `referenceModification` map.
  * - **An external document**: nothing about it is being merged in
  *   automatically. Resolving means reaching into that document, cloning out
  *   *just* the referenced component, deduplicating it into the output like
@@ -176,8 +175,7 @@ export function createCrossDocumentResolver(
       return { kind: 'resolved', ref: inputMap[matchingKeys[0]] };
     }
 
-    // No rename recorded for this exact fragment: it survives into the
-    // output unchanged, exactly as a same-input bare ref would.
+    // No rename was found in the raw cross-document map.
     return { kind: 'resolved', ref: fragment };
   }
 

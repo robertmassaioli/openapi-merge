@@ -417,6 +417,71 @@ describe('walkAllReferences', () => {
 });
 
 describe('3.0 edge: references', () => {
+  it('rewrites a nested schema reference before comparing a later input', () => {
+    const output = expectSuccess(merge([
+      { oas: doc30({ components: { schemas: {
+        Pet: { type: 'string' },
+        Owner: { type: 'string' },
+      } } }) },
+      { oas: doc30({ components: { schemas: {
+        Pet: { type: 'object', properties: { id: { type: 'integer' } } },
+        Owner: { type: 'object', properties: { id: { $ref: '#/components/schemas/Pet/properties/id' } } },
+      } } }) },
+      { oas: doc30({ components: { schemas: {
+        OtherPet: { type: 'object', properties: { id: { type: 'string' } } },
+        Owner1: { type: 'object', properties: { id: { $ref: '#/components/schemas/OtherPet/properties/id' } } },
+      } } }) },
+    ]));
+
+    const schemas = output.components?.schemas;
+    expect(at(schemas, 'Owner1', 'properties', 'id', '$ref')).toBe('#/components/schemas/Pet1/properties/id');
+    expect(at(schemas, 'Owner11', 'properties', 'id', '$ref')).toBe('#/components/schemas/OtherPet/properties/id');
+  });
+
+  it('rewrites escaped schema names at pointer token boundaries', () => {
+    const external = 'https://example.com/other.yaml#/components/schemas/A~1B';
+    const output = expectSuccess(merge([
+      { oas: doc30({ components: { schemas: { 'A/B': { type: 'string' }, 'A~B': { type: 'string' } } } }) },
+      { oas: doc30({ components: { schemas: {
+        'A/B': { type: 'object', properties: { 'x/y~z': { type: 'integer' } } },
+        'A~B': { type: 'integer' },
+        'A/Bigger': { type: 'boolean' },
+        Slash: { $ref: '#/components/schemas/A~1B/properties/x~1y~0z' },
+        Tilde: { $ref: '#/components/schemas/A~0B' },
+        Discriminator: { discriminator: { propertyName: 'kind', mapping: { tilde: 'A~B' } } },
+        Unchanged: { $ref: '#/components/schemas/A~1Bigger' },
+        Bucket: { $ref: '#/components/schemas' },
+        External: { $ref: external },
+      } } }) },
+    ]));
+
+    const schemas = output.components?.schemas;
+    expect(schemas?.Slash).toEqual({ $ref: '#/components/schemas/A~1B1/properties/x~1y~0z' });
+    expect(schemas?.Tilde).toEqual({ $ref: '#/components/schemas/A~0B1' });
+    expect(at(schemas, 'Discriminator', 'discriminator', 'mapping', 'tilde')).toBe('A~B1');
+    expect(schemas?.Unchanged).toEqual({ $ref: '#/components/schemas/A~1Bigger' });
+    expect(schemas?.Bucket).toEqual({ $ref: '#/components/schemas' });
+    expect(schemas?.External).toEqual({ $ref: external });
+  });
+
+  it('rewrites escaped path references and retains nested response pointers', () => {
+    const output = expectSuccess(merge([{
+      oas: doc30({
+        paths: {
+          '/items~draft': { get: op('items') },
+          '/alias': { $ref: '#/paths/~1items~0draft' },
+          '/legacy-alias': { $ref: '#/paths//items~draft' },
+        },
+        components: { responses: { Items: { $ref: '#/paths/~1items~0draft/get/responses/200' } } },
+      }),
+      pathModification: { prepend: '/prefix' },
+    }]));
+
+    expect(output.paths?.['/prefix/alias']).toEqual({ $ref: '#/paths/~1prefix~1items~0draft' });
+    expect(output.paths?.['/prefix/legacy-alias']).toEqual({ $ref: '#/paths//prefix/items~draft' });
+    expect(output.components?.responses?.Items).toEqual({ $ref: '#/paths/~1prefix~1items~0draft/get/responses/200' });
+  });
+
   it('rewrites a reference whose target is itself a reference', () => {
     // Alias -> Thing, where Thing is disputed and renamed. The alias must follow.
     const output = expectSuccess(merge([

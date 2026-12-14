@@ -95,9 +95,10 @@ function walkDiscriminatorPointers(schema: Swagger.Schema, modify: Modify, point
     }
 
     if (!target.includes('/') && !target.includes('#')) {
-      const rewritten = modify(`${SCHEMA_PREFIX}${target}`);
-      if (rewritten !== `${SCHEMA_PREFIX}${target}` && rewritten.startsWith(SCHEMA_PREFIX)) {
-        return rewritten.slice(SCHEMA_PREFIX.length);
+      const reference = `${SCHEMA_PREFIX}${escapePointerSegment(target)}`;
+      const rewritten = modify(reference);
+      if (rewritten !== reference && rewritten.startsWith(SCHEMA_PREFIX)) {
+        return rewritten.slice(SCHEMA_PREFIX.length).replace(/~1/g, '/').replace(/~0/g, '~');
       }
     }
 
@@ -204,22 +205,7 @@ export function walkHeaderReferences(header: Swagger.Header | Swagger.Reference,
   }
 }
 
-/**
- * `#/paths/~1thing/get` -> the path `/thing`, or undefined if not that shape.
- *
- * A JSON Pointer escapes `/` as `~1` and `~` as `~0`, so a path key appears in
- * an `operationRef` in escaped form while `referenceModification` is keyed on
- * the raw path. Decoding is what connects the two.
- */
-function parseOperationRef(operationRef: string): { path: string; method: string } | undefined {
-  const match = /^#\/paths\/([^/]+)\/([^/]+)$/.exec(operationRef);
-  if (match === null) {
-    return undefined;
-  }
-  return { path: match[1].replace(/~1/g, '/').replace(/~0/g, '~'), method: match[2] };
-}
-
-function escapePointerSegment(segment: string): string {
+export function escapePointerSegment(segment: string): string {
   return segment.replace(/~/g, '~0').replace(/\//g, '~1');
 }
 
@@ -236,22 +222,8 @@ export function walkLinkReferences(link: Swagger.Link | Swagger.Reference, modif
     // renames the operation and its id together, and a link by id follows the
     // id, not a location.
     const operationRef = (link as { operationRef?: string }).operationRef;
-    if (operationRef === undefined) {
-      return;
-    }
-
-    const parsed = parseOperationRef(operationRef);
-    if (parsed === undefined) {
-      // An external or otherwise unrecognised URI. Left alone: it does not
-      // point into this document. Also covers `operationRef: null` -- the
-      // regex coerces it to the string "null", which never matches.
-      return;
-    }
-
-    const rewrittenPath = modify(`#/paths/${parsed.path}`);
-    if (rewrittenPath !== `#/paths/${parsed.path}` && rewrittenPath.startsWith('#/paths/')) {
-      const newPath = rewrittenPath.slice('#/paths/'.length);
-      (link as { operationRef?: string }).operationRef = `#/paths/${escapePointerSegment(newPath)}/${parsed.method}`;
+    if (typeof operationRef === 'string' && /^#\/paths\/[^/]+\/[^/]+$/.test(operationRef)) {
+      (link as { operationRef?: string }).operationRef = modify(operationRef);
     }
   }
 }

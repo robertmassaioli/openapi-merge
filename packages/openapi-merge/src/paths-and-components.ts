@@ -1,6 +1,6 @@
 import { MergeInput, ErrorMergeResult, Dispute } from "./data";
 import { Swagger } from "@atlassian/atlassian-openapi";
-import { walkAllReferences } from "./reference-walker";
+import { escapePointerSegment, walkAllReferences } from "./reference-walker";
 import _ from 'lodash';
 import { runOperationSelection } from "./operation-selection";
 import { isPathItemMergeFailure, mergePathItems } from './merge-path-items';
@@ -363,7 +363,7 @@ export function mergePathsAndComponents(
     components: {},
   };
 
-  // Every declared input's own `referenceModification` map, kept past the end
+  // Every declared input's cross-document rename map, kept past the end
   // of its loop iteration (unlike before #104/#10) so a *different* input's
   // `$ref` into this one -- forward or backward, since this is only read once
   // every input has had its turn -- can be resolved against it in the
@@ -412,11 +412,16 @@ export function mergePathsAndComponents(
       input.tag,
     );
 
-    // Original references will be transformed to new non-conflicting references
-    const referenceModification: { [originalReference: string]: string } = {};
+    const referenceModification: Record<string, string> = {};
+    const rawReferenceModification: Record<string, string> = {};
     if (input.sourceIdentity !== undefined && !ambiguousIdentities.has(input.sourceIdentity)) {
-      referenceModificationByIdentity[input.sourceIdentity] = referenceModification;
+      referenceModificationByIdentity[input.sourceIdentity] = rawReferenceModification;
     }
+
+    const recordRename = (parent: string, from: string, to: string): void => {
+      referenceModification[`${parent}/${escapePointerSegment(from)}`] = `${parent}/${escapePointerSegment(to)}`;
+      rawReferenceModification[`${parent}/${from}`] = `${parent}/${to}`;
+    };
 
     // Security schemes are addressed by name rather than by `$ref`, so their
     // renames are tracked separately from `referenceModification` (issue #33).
@@ -470,9 +475,7 @@ export function mergePathsAndComponents(
             reference => currentLookup.getReferenceTargetForComparison(reference),
           ),
           dispute,
-          (from: string, to: string) => {
-            referenceModification[`#/components/${componentType}/${from}`] = `#/components/${componentType}/${to}`;
-          },
+          (from: string, to: string) => recordRename(`#/components/${componentType}`, from, to),
         );
 
         if (componentError !== undefined) {
@@ -533,7 +536,7 @@ export function mergePathsAndComponents(
             areEqual,
             dispute,
             (from: string, to: string) => {
-              referenceModification[`#/components/securitySchemes/${from}`] = `#/components/securitySchemes/${to}`;
+              recordRename('#/components/securitySchemes', from, to);
               securitySchemeRenames[from] = to;
             },
           );
@@ -571,7 +574,7 @@ export function mergePathsAndComponents(
       const newPath = pathModification === undefined ? originalPath : `${pathModification.prepend || ''}${removeFromStart(originalPath, pathModification.stripStart || '')}`;
 
       if (originalPath !== newPath) {
-        referenceModification[`#/paths/${originalPath}`] = `#/paths/${newPath}`;
+        recordRename('#/paths', originalPath, newPath);
       }
 
       // TODO perform more advanced matching for an existing path than an equals check
@@ -692,22 +695,16 @@ export function mergePathsAndComponents(
       result.webhooks[webhookName] = copyWebhook;
     }
 
-    // Update the references to point to the right location
-    const modifiedKeys = Object.keys(referenceModification);
+    // Replace the renamed object pointer and keep any pointer into that object.
     walkAllReferences(oas, ref => {
-      if (referenceModification[ref] !== undefined) {
-        return referenceModification[ref];
+      const target = /^#\/(?:components\/[^/]+\/[^/]+|paths\/[^/]+)/.exec(ref)?.[0];
+      if (target === undefined) {
+        // Preserve exact references written with a legacy unescaped path key.
+        return ref.startsWith('#/paths//') ? rawReferenceModification[ref] ?? ref : ref;
       }
 
-      const matchingKeys = modifiedKeys.filter(key => key.startsWith(`${ref}/`));
-
-      if (matchingKeys.length > 1) {
-        throw new Error(`Found more than one matching key for reference '${ref}': ${JSON.stringify(matchingKeys)}`);
-      } else if (matchingKeys.length === 1) {
-        return referenceModification[matchingKeys[0]];
-      }
-
-      return ref;
+      const renamed = referenceModification[target];
+      return renamed === undefined ? ref : `${renamed}${ref.slice(target.length)}`;
     });
   }
 
