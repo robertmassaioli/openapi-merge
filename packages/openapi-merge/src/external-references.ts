@@ -1,7 +1,7 @@
 import _ from 'lodash';
 import { ErrorMergeResult } from './data';
 import { Components31, OpenApiDocument } from './oas31';
-import { walkComponentReferences } from './reference-walker';
+import { escapePointerSegment, walkComponentReferences } from './reference-walker';
 import { deepEquality } from './component-equivalence';
 import { CrossDocumentLookup } from './cross-document-lookup';
 import { Components, DEDUPLICATED_COMPONENT_TYPES, processComponents } from './paths-and-components';
@@ -21,7 +21,8 @@ import { Components, DEDUPLICATED_COMPONENT_TYPES, processComponents } from './p
  * What differs is what "resolving" means once the identity is known:
  * - **A declared input**: the component is already being merged in as part
  *   of that whole input. Resolving means looking up what it was renamed to
- *   (if anything) in that input's raw `referenceModification` map.
+ *   (if anything) in that input's escaped JSON Pointer rename map, retaining
+ *   any nested pointer suffix.
  * - **An external document**: nothing about it is being merged in
  *   automatically. Resolving means reaching into that document, cloning out
  *   *just* the referenced component, deduplicating it into the output like
@@ -80,6 +81,35 @@ export function parseComponentFragment(fragment: string): ParsedComponentFragmen
   return { bucket: bucket as ComponentBucket, name };
 }
 
+type ParsedComponentPointer = ParsedComponentFragment & {
+  componentFragment: string;
+  suffix: string;
+};
+
+/** Parses a component target and preserves any pointer into the component. */
+function parseComponentPointer(fragment: string): ParsedComponentPointer | undefined {
+  if (!fragment.startsWith('#/')) {
+    return undefined;
+  }
+
+  const rawSegments = fragment.slice(2).split('/');
+  if (rawSegments.length < 3) {
+    return undefined;
+  }
+
+  const componentFragment = `#/${rawSegments.slice(0, 3).join('/')}`;
+  const parsed = parseComponentFragment(componentFragment);
+  if (parsed === undefined) {
+    return undefined;
+  }
+
+  return {
+    ...parsed,
+    componentFragment,
+    suffix: fragment.slice(componentFragment.length),
+  };
+}
+
 /** Splits a cross-document `$ref` into its identity and (`#`-prefixed) fragment, or `undefined` for a bare same-document ref. */
 export function splitCrossDocumentRef(ref: string): { identity: string; fragment: string | undefined } | undefined {
   if (ref.startsWith('#')) {
@@ -112,7 +142,8 @@ export type ExternalReferenceResolution =
  *
  * @param referenceModificationByIdentity Each declared input's own rename map
  *   (built during that input's normal per-input processing), keyed by its
- *   `sourceIdentity`.
+ *   `sourceIdentity`. Canonical entries use escaped JSON Pointer segments;
+ *   exact legacy unescaped path entries are also kept for compatibility.
  * @param ambiguousIdentities Identities claimed by more than one declared
  *   input (issue #104 §5.2) -- treated as unmatched rather than guessed at,
  *   since there is no principled way to pick which input a ref meant.
@@ -167,24 +198,37 @@ export function createCrossDocumentResolver(
     }
 
     const modifiedKeys = Object.keys(inputMap);
-    const matchingKeys = modifiedKeys.filter(key => key.startsWith(`${fragment}/`));
+    // A ref may point into a renamed component or path. Match the renamed
+    // target at a JSON Pointer token boundary, then retain its suffix (for
+    // example `/properties/id`). Legacy unescaped path keys stay exact-only:
+    // their token boundaries cannot be distinguished from slashes in a path.
+    const matchingKeys = modifiedKeys.filter(key =>
+      !key.startsWith('#/paths//') && fragment.startsWith(`${key}/`),
+    );
 
     if (matchingKeys.length > 1) {
       throw new Error(`Found more than one matching key for reference '${fragment}': ${JSON.stringify(matchingKeys)}`);
     } else if (matchingKeys.length === 1) {
-      return { kind: 'resolved', ref: inputMap[matchingKeys[0]] };
+      const key = matchingKeys[0];
+      return { kind: 'resolved', ref: `${inputMap[key]}${fragment.slice(key.length)}` };
     }
 
-    // No rename was found in the raw cross-document map.
+    // No rename was found for this fragment.
     return { kind: 'resolved', ref: fragment };
   }
 
   function pullInComponent(identity: string, doc: OpenApiDocument, fragment: string): ExternalReferenceResolution {
-    const cacheKey = `${identity}${fragment}`;
+    const parsedPointer = parseComponentPointer(fragment);
+    if (parsedPointer === undefined) {
+      return { kind: 'unresolved' };
+    }
+
+    const { componentFragment, suffix } = parsedPointer;
+    const cacheKey = `${identity}${componentFragment}`;
 
     const cached = resolvedCache.get(cacheKey);
     if (cached !== undefined) {
-      return { kind: 'resolved', ref: cached };
+      return { kind: 'resolved', ref: `${cached}${suffix}` };
     }
 
     if (inProgress.has(cacheKey)) {
@@ -197,10 +241,7 @@ export function createCrossDocumentResolver(
       };
     }
 
-    const parsed = parseComponentFragment(fragment);
-    if (parsed === undefined) {
-      return { kind: 'unresolved' };
-    }
+    const parsed = parsedPointer;
 
     const sourceBucket = (doc.components as Components31 | undefined)?.[parsed.bucket] as Components<unknown> | undefined;
     const raw = sourceBucket?.[parsed.name];
@@ -231,6 +272,14 @@ export function createCrossDocumentResolver(
         }
 
         const split = splitCrossDocumentRef(ref);
+        if (split?.fragment !== undefined && parseComponentPointer(split.fragment)?.suffix) {
+          // Keep nested cross-document refs qualified while deduplicating the
+          // containing component. The comparison lookup needs the original
+          // document identity; the finished-document pass below will rewrite
+          // the ref after placement, when any required rename is known.
+          return ref;
+        }
+
         // A bare ref (`split === undefined`) is local to *this* external
         // document -- resolved against the same identity, recursively.
         const resolution = split === undefined
@@ -289,9 +338,9 @@ export function createCrossDocumentResolver(
         return { kind: 'error', error: placementError };
       }
 
-      const finalRef = `#/components/${parsed.bucket}/${finalName}`;
+      const finalRef = `#/components/${parsed.bucket}/${escapePointerSegment(finalName)}`;
       resolvedCache.set(cacheKey, finalRef);
-      return { kind: 'resolved', ref: finalRef };
+      return { kind: 'resolved', ref: `${finalRef}${suffix}` };
     } finally {
       inProgress.delete(cacheKey);
     }

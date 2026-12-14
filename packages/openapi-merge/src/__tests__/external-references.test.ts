@@ -51,6 +51,44 @@ describe('#104 -- refs into another declared input', () => {
     expect(output.components?.schemas?.Widget).toEqual({ $ref: '#/components/schemas/ServerError1' });
   });
 
+  it('retains a nested pointer suffix when a referenced declared input component is renamed', () => {
+    const output = expectSuccess(merge([
+      { oas: doc30({ components: { schemas: { Pet: schema({ type: 'string' }) } } }) },
+      {
+        oas: doc30({ components: { schemas: { Pet: schema({ type: 'object', properties: { id: schema({ type: 'integer' }) } }) } } }),
+        sourceIdentity: 'common',
+      },
+      { oas: doc30({ components: { schemas: { Owner: schema({ $ref: 'common#/components/schemas/Pet/properties/id' }) } } }) },
+    ]));
+
+    expect(output.components?.schemas?.Owner).toEqual({ $ref: '#/components/schemas/Pet1/properties/id' });
+  });
+
+  it('retains a nested pointer suffix for escaped component and property names', () => {
+    const output = expectSuccess(merge([
+      { oas: doc30({ components: { schemas: { 'A/B': schema({ type: 'string' }) } } }) },
+      {
+        oas: doc30({ components: { schemas: {
+          'A/B': schema({ type: 'object', properties: { 'x/y~z': schema({ type: 'integer' }) } }),
+          'A/Bigger': schema({ type: 'boolean' }),
+        } } }),
+        sourceIdentity: 'common',
+      },
+      { oas: doc30({ components: { schemas: { Owner: schema({ $ref: 'common#/components/schemas/A~1B/properties/x~1y~0z' }) } } }) },
+    ]));
+
+    expect(output.components?.schemas?.Owner).toEqual({ $ref: '#/components/schemas/A~1B1/properties/x~1y~0z' });
+  });
+
+  it('retains a nested pointer suffix when a declared input path is modified', () => {
+    const output = expectSuccess(merge([
+      { oas: doc30({ paths: { '/items~draft': { get: op('original') } } }), sourceIdentity: 'routes', pathModification: { prepend: '/v1' } },
+      { oas: doc30({ components: { schemas: { Alias: schema({ $ref: 'routes#/paths/~1items~0draft/get' }) } } }) },
+    ]));
+
+    expect(output.components?.schemas?.Alias).toEqual({ $ref: '#/paths/~1v1~1items~0draft/get' });
+  });
+
   it('leaves a ref unresolved when its identity is claimed by more than one input', () => {
     // The config can legitimately list the same file twice; there is no
     // principled way to tell which copy a cross-document ref meant.
@@ -179,18 +217,40 @@ describe('#10 -- pulling components from externalDocuments', () => {
     expect(message).toContain('x.yaml');
   });
 
-  it('leaves an unsupported fragment shape (a nested path) unresolved rather than guessing', () => {
+  it('pulls in the containing component and retains a nested external pointer suffix', () => {
     const externalDoc = doc30({
       components: { schemas: { ServerError: schema({ type: 'object', properties: { message: schema({ type: 'string' }) } }) } },
     });
     const nestedRef = 'errors.yaml#/components/schemas/ServerError/properties/message';
 
     const output = expectSuccess(merge(
-      [{ oas: doc30({ components: { schemas: { Widget: schema({ $ref: nestedRef }) } } }) }],
+      [
+        { oas: doc30({ components: { schemas: { ServerError: schema({ type: 'integer' }) } } }) },
+        { oas: doc30({ components: { schemas: { Widget: schema({ $ref: nestedRef }) } } }) },
+      ],
       { externalDocuments: { 'errors.yaml': externalDoc } },
     ));
 
-    expect(output.components?.schemas?.Widget).toEqual({ $ref: nestedRef });
+    expect(output.components?.schemas?.Widget).toEqual({ $ref: '#/components/schemas/ServerError1/properties/message' });
+    expect(output.components?.schemas?.ServerError1).toEqual(externalDoc.components?.schemas?.ServerError);
+  });
+
+  it('retains nested external pointers through escaped component and property names', () => {
+    const externalDoc = doc30({
+      components: { schemas: { 'A/B': schema({ type: 'object', properties: { 'x/y~z': schema({ type: 'integer' }) } }) } },
+    });
+    const nestedRef = 'errors.yaml#/components/schemas/A~1B/properties/x~1y~0z';
+
+    const output = expectSuccess(merge(
+      [
+        { oas: doc30({ components: { schemas: { 'A/B': schema({ type: 'string' }) } } }) },
+        { oas: doc30({ components: { schemas: { Widget: schema({ $ref: nestedRef }) } } }) },
+      ],
+      { externalDocuments: { 'errors.yaml': externalDoc } },
+    ));
+
+    expect(output.components?.schemas?.Widget).toEqual({ $ref: '#/components/schemas/A~1B1/properties/x~1y~0z' });
+    expect(output.components?.schemas?.['A/B1']).toEqual(externalDoc.components?.schemas?.['A/B']);
   });
 
   it('leaves a securitySchemes fragment unresolved -- addressed by name, never by $ref', () => {

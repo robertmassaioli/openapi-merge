@@ -706,6 +706,11 @@ export function mergePathsAndComponents(
       const renamed = referenceModification[target];
       return renamed === undefined ? ref : `${renamed}${ref.slice(target.length)}`;
     });
+
+    // Cross-document references use the same JSON Pointer spelling as
+    // in-document references. Keep raw path aliases as exact-only
+    // compatibility entries alongside the escaped canonical targets.
+    Object.assign(rawReferenceModification, referenceModification);
   }
 
   // Cross-document `$ref`s (issues #104 and #10) -- deliberately a second

@@ -58,6 +58,44 @@ describe('CrossDocumentLookup', () => {
         .toEqual({ kind: 'pathItems', value: pathItem });
     });
 
+    it('dispatches every other component bucket to its matching accessor for comparison', () => {
+      const components = {
+        responses: { NotFound: { description: 'not found' } },
+        parameters: { Limit: { name: 'limit', in: 'query', schema: schema({ type: 'integer' }) } },
+        examples: { Sample: { value: 'hello' } },
+        requestBodies: { Body: { content: { 'application/json': { schema: schema({ type: 'string' }) } } } },
+        links: { Next: { operationId: 'getNext' } },
+        callbacks: { OnData: { '{$request.body#/callbackUrl}': {} } },
+        securitySchemes: { ApiKey: { type: 'apiKey', name: 'X-Api-Key', in: 'header' } },
+      };
+      const lookup = new CrossDocumentLookup(doc30({ components: components as unknown as Swagger.Components }));
+
+      expect(lookup.getReferenceTargetForComparison({ $ref: '#/components/responses/NotFound' }))
+        .toEqual({ kind: 'responses', value: components.responses.NotFound });
+      expect(lookup.getReferenceTargetForComparison({ $ref: '#/components/parameters/Limit' }))
+        .toEqual({ kind: 'parameters', value: components.parameters.Limit });
+      expect(lookup.getReferenceTargetForComparison({ $ref: '#/components/examples/Sample' }))
+        .toEqual({ kind: 'examples', value: components.examples.Sample });
+      expect(lookup.getReferenceTargetForComparison({ $ref: '#/components/requestBodies/Body' }))
+        .toEqual({ kind: 'requestBodies', value: components.requestBodies.Body });
+      expect(lookup.getReferenceTargetForComparison({ $ref: '#/components/links/Next' }))
+        .toEqual({ kind: 'links', value: components.links.Next });
+      expect(lookup.getReferenceTargetForComparison({ $ref: '#/components/callbacks/OnData' }))
+        .toEqual({ kind: 'callbacks', value: components.callbacks.OnData });
+      expect(lookup.getReferenceTargetForComparison({ $ref: '#/components/securitySchemes/ApiKey' }))
+        .toEqual({ kind: 'securitySchemes', value: components.securitySchemes.ApiKey });
+    });
+
+    it('compares a non-schema OpenAPI object and ignores a scalar target', () => {
+      const operation = { responses: { '200': { description: 'ok' } } };
+      const local = doc30({ paths: { '/resource': { get: operation } } });
+      const lookup = new CrossDocumentLookup(local);
+
+      expect(lookup.getReferenceTargetForComparison({ $ref: '#/paths/~1resource/get' }))
+        .toEqual({ value: operation });
+      expect(lookup.getReferenceTargetForComparison({ $ref: '#/info/title' })).toBeUndefined();
+    });
+
     it('does not backfill a title that is already present', () => {
       const local = doc30({ components: { schemas: { Foo: schema({ type: 'string', title: 'Explicit' } as Record<string, unknown>) } } });
       const lookup = new CrossDocumentLookup(local);
