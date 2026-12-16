@@ -14,7 +14,7 @@
     "lint": "eslint .vitepress --fix --format=visualstudio"
   },
   "dependencies": {
-    "js-yaml": "^5.4.1",
+    "js-yaml": "^5.5.0",
     "openapi-merge": "^2.0.3"
   },
   "devDependencies": {
