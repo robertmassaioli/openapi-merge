@@ -150,14 +150,9 @@ describe('dedup across inputs sharing a cross-document $ref (PR #87)', () => {
     expect(schemaKeys(output)).toEqual(['Money', 'Price', 'Price1']);
   });
 
-  it('resolves a nested-path external $ref (left un-rewritten by design) during a pulled-in component\'s own dedup', () => {
-    // A nested-path fragment (`.../Foo/properties/name`) is never rewritten by
-    // the cross-document pass -- parseComponentFragment only tracks whole
-    // -component renames (see external-references.test.ts's own test for
-    // this) -- so it can still be a *raw* external $ref by the time
-    // pullInComponent's internal dedup (external-references.ts, not
-    // paths-and-components.ts) compares two components. This is the one
-    // scenario that exercises Option C's wiring there specifically.
+  it('resolves a nested-path external $ref during a pulled-in component\'s own dedup', () => {
+    // The nested reference stays qualified while the containing component is
+    // compared, then the finished-document pass pulls in Foo and rewrites it.
     const nestedRef = 'other.yaml#/components/schemas/Foo/properties/name';
     const other = doc30({
       components: { schemas: { Foo: schema({ type: 'object', properties: { name: schema({ type: 'string' }) } }) } },
@@ -184,12 +179,12 @@ describe('dedup across inputs sharing a cross-document $ref (PR #87)', () => {
       { externalDocuments: { 'errors.yaml': errors, 'other.yaml': other } },
     ));
 
-    // Collapsed into one ServerError -- proves the comparison actually
-    // resolved and compared the nested ref's content rather than either
-    // crashing or refusing to match two textually-identical raw refs.
-    expect(schemaKeys(output)).toEqual(['ServerError', 'Widget']);
+    // Collapsed into one ServerError, with Foo pulled in for the surviving
+    // nested reference after deduplication.
+    expect(schemaKeys(output)).toEqual(['Foo', 'ServerError', 'Widget']);
     expect(output.components?.schemas?.Widget).toEqual({ $ref: '#/components/schemas/ServerError' });
-    expect(at(output, 'components', 'schemas', 'ServerError', 'properties', 'detail')).toEqual({ $ref: nestedRef });
+    expect(at(output, 'components', 'schemas', 'ServerError', 'properties', 'detail'))
+      .toEqual({ $ref: nestedRef });
   });
 
   it('does not dedupe a pulled-in component against a declared one whose nested external ref resolves differently', () => {
@@ -225,7 +220,7 @@ describe('dedup across inputs sharing a cross-document $ref (PR #87)', () => {
       { externalDocuments: { 'errors.yaml': errors, 'other.yaml': other } },
     ));
 
-    expect(schemaKeys(output)).toEqual(['ServerError', 'ServerError1', 'Widget']);
+    expect(schemaKeys(output)).toEqual(['Foo', 'ServerError', 'ServerError1', 'Widget']);
     expect(output.components?.schemas?.Widget).toEqual({ $ref: '#/components/schemas/ServerError1' });
   });
 
